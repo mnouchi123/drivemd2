@@ -272,6 +272,22 @@ body {
 #undo-bar.show { display:flex; }
 .undo-close { width:36px; height:36px; border:none; background:none; color:var(--text-secondary); font-size:20px; cursor:pointer; flex-shrink:0; }
 
+/* ═══ 文書の中の検索 ═══ */
+#find-bar { display:none; }
+#find-bar.show { display:flex; }
+#find-bar .search-box { min-width:0; }
+#find-input { font-size:16px; min-width:0; width:100%; } /* 16px 未満だと iOS で画面が拡大される */
+#find-count { font-size:13px; color:var(--text-secondary); min-width:52px; text-align:center; white-space:nowrap; }
+::highlight(find) { background-color:rgba(214,176,60,.38); }
+::highlight(find-current) { background-color:#e8a33a; color:#1a1408; }
+
+/* iPhone の幅でも、上のボタンが画面からはみ出さないようにする */
+@media (max-width:480px) {
+  #viewer-screen .header { gap:2px; padding-left:8px; padding-right:8px; }
+  #viewer-screen .header .header-btn { width:32px; }
+  #find-bar { gap:4px; }
+}
+
 /* FAB */
 .fab {
   position:fixed; bottom:calc(var(--safe-bottom) + 24px); right:20px;
@@ -451,6 +467,9 @@ body {
       <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
     </button>
     <div class="header-title" id="viewer-title">Markdown</div>
+    <button class="header-btn" id="find-btn" onclick="toggleFind()" title="文書の中を検索">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2"/></svg>
+    </button>
     <button class="header-btn" id="viewer-select-all-btn" onclick="selectAllViewerContent()" title="全文コピー" style="display:none;font-size:11px;font-weight:700;font-family:sans-serif;">ALL</button>
     <button class="header-btn" id="viewer-bookmark-btn" onclick="toggleViewerBookmark()">
       <svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z"/></svg>
@@ -466,6 +485,16 @@ body {
     <button class="header-btn" onclick="editFile()">
       <svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
     </button>
+  </div>
+  <div class="toolbar" id="find-bar">
+    <div class="search-box">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="text" id="find-input" placeholder="この文書の中を検索..." autocomplete="off" autocapitalize="off" spellcheck="false" oninput="scheduleFind()" onkeydown="onFindKey(event)">
+    </div>
+    <span id="find-count"></span>
+    <button class="header-btn" onclick="moveFind(-1)" title="前へ"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+    <button class="header-btn" onclick="moveFind(1)" title="次へ"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+    <button class="header-btn" onclick="closeFind()" title="閉じる"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
   </div>
   <div class="viewer-content" id="viewer-content"></div>
   <div class="toc-overlay" id="toc-overlay" onclick="toggleToc()"></div>
@@ -549,6 +578,7 @@ const STORAGE_KEYS = {
   bookmarks: 'drivemd2_bookmarks',
   theme: 'drivemd2_theme',
   fontSize: 'drivemd2_fontsize',
+  sort: 'drivemd2_sort',
 };
 
 const APP = {
@@ -573,6 +603,7 @@ const APP = {
 
 window.addEventListener('load', () => {
   initTheme();
+  loadSort();
   applyQueryOverrides();
   document.getElementById('api-base-url-input').value = APP.apiBaseUrl;
   loadFolder('root');
@@ -673,6 +704,7 @@ async function apiRequest(path, opts = {}) {
 
 function showScreen(id) {
   endSelect();
+  closeFind();
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById(id).classList.add('active');
 }
@@ -1083,6 +1115,18 @@ function toggleViewerBookmark() {
 }
 
 // ═══ SORT / SEARCH / TABS ═══
+// 最後に選んだ並び順を覚えておく
+function loadSort() {
+  const [key, dir] = (localStorage.getItem(STORAGE_KEYS.sort) || '').split(':');
+  if (key === 'name' || key === 'date') { APP.sortKey = key; APP.sortAsc = dir !== 'desc'; }
+  updateSortButton();
+}
+
+function updateSortButton() {
+  document.getElementById('sort-label').textContent = APP.sortKey === 'name' ? '名前' : '日付';
+  document.getElementById('sort-icon').style.transform = APP.sortAsc ? '' : 'rotate(180deg)';
+}
+
 function toggleSort() {
   if (APP.sortKey === 'name' && APP.sortAsc) {
     APP.sortAsc = false;
@@ -1093,8 +1137,8 @@ function toggleSort() {
   } else {
     APP.sortKey = 'name'; APP.sortAsc = true;
   }
-  document.getElementById('sort-label').textContent = APP.sortKey === 'name' ? '名前' : '日付';
-  document.getElementById('sort-icon').style.transform = APP.sortAsc ? '' : 'rotate(180deg)';
+  localStorage.setItem(STORAGE_KEYS.sort, APP.sortKey + ':' + (APP.sortAsc ? 'asc' : 'desc'));
+  updateSortButton();
   renderFileList();
 }
 
@@ -1165,6 +1209,135 @@ function renderMarkdown(text) {
   });
   vc.scrollTop = 0;
   buildToc();
+  if (isFindOpen()) runFind(false); // 検索中に本文が更新されたら、探し直す
+}
+
+// ═══ 文書の中の検索 ═══
+// 本文の HTML は書き換えず、見つかった場所に色だけ重ねる（コピーや保存に影響しない）
+const FIND = { ranges: [], index: -1, timer: null };
+
+function isFindOpen() { return document.getElementById('find-bar').classList.contains('show'); }
+
+function toggleFind() { if (isFindOpen()) closeFind(); else openFind(); }
+
+function openFind() {
+  document.getElementById('find-bar').classList.add('show');
+  const input = document.getElementById('find-input');
+  input.focus();
+  input.select();
+  runFind(true);
+}
+
+function closeFind() {
+  if (!isFindOpen()) return;
+  clearTimeout(FIND.timer);
+  document.getElementById('find-bar').classList.remove('show');
+  document.getElementById('find-input').blur();
+  FIND.ranges = [];
+  FIND.index = -1;
+  paintFind();
+}
+
+function scheduleFind() {
+  clearTimeout(FIND.timer);
+  FIND.timer = setTimeout(() => runFind(true), 150);
+}
+
+function onFindKey(e) {
+  if (e.isComposing || e.keyCode === 229) return; // 日本語の変換中
+  if (e.key === 'Enter') { e.preventDefault(); moveFind(e.shiftKey ? -1 : 1); }
+  if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+}
+
+// 太字やコードの色分けで文字が細かく分かれていても見つかるよう、段落ごとにつなげて探す
+function findRanges(root, query) {
+  const BLOCK = 'p,li,h1,h2,h3,h4,h5,h6,td,th,pre,blockquote,summary,dt,dd,div';
+  const nodes = [];
+  let text = '';
+  let block = null;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    if (n.nodeType === Node.ELEMENT_NODE) { if (n.tagName === 'BR') text += '\n'; continue; }
+    const b = n.parentElement.closest(BLOCK);
+    if (b !== block) { text += '\n'; block = b; }
+    nodes.push({ node: n, start: text.length });
+    text += n.data;
+  }
+  const at = (pos, isEnd) => {
+    let lo = 0, hi = nodes.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (isEnd ? nodes[mid].start < pos : nodes[mid].start <= pos) lo = mid; else hi = mid - 1;
+    }
+    return [nodes[lo].node, pos - nodes[lo].start];
+  };
+  const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  return Array.from(text.matchAll(re), m => {
+    const r = document.createRange();
+    r.setStart(...at(m.index, false));
+    r.setEnd(...at(m.index + m[0].length, true));
+    return r;
+  });
+}
+
+// restart: 最初から（言葉を変えたとき）。false なら今の番号を保つ（本文が更新されたとき）
+function runFind(restart) {
+  const query = document.getElementById('find-input').value.trim();
+  const vc = document.getElementById('viewer-content');
+  FIND.ranges = query ? findRanges(vc, query) : [];
+  if (FIND.ranges.length === 0) FIND.index = -1;
+  else if (restart) {
+    // いま見えている場所から先で、最初に見つかったところ
+    const top = vc.getBoundingClientRect().top;
+    const i = FIND.ranges.findIndex(r => r.getBoundingClientRect().bottom > top);
+    FIND.index = i < 0 ? 0 : i;
+  } else FIND.index = Math.min(Math.max(FIND.index, 0), FIND.ranges.length - 1);
+  paintFind();
+  if (restart) showFindCurrent();
+}
+
+function moveFind(step) {
+  const n = FIND.ranges.length;
+  if (n === 0) return;
+  FIND.index = (FIND.index + step + n) % n;
+  paintFind();
+  showFindCurrent();
+}
+
+function paintFind() {
+  const n = FIND.ranges.length;
+  const query = document.getElementById('find-input').value.trim();
+  document.getElementById('find-count').textContent = n ? `${FIND.index + 1} / ${n}` : (query ? 'なし' : '');
+  if (!window.CSS || !CSS.highlights) return; // 古い iOS では、今いる場所の選択だけで示す
+  CSS.highlights.delete('find');
+  CSS.highlights.delete('find-current');
+  if (n === 0) return;
+  CSS.highlights.set('find', new Highlight(...FIND.ranges));
+  const current = new Highlight(FIND.ranges[FIND.index]);
+  current.priority = 1;
+  CSS.highlights.set('find-current', current);
+}
+
+function showFindCurrent() {
+  const r = FIND.ranges[FIND.index];
+  if (!r) return;
+  const el = r.startContainer.parentElement;
+  for (let d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true; // 閉じた中にあれば開く
+  const vc = document.getElementById('viewer-content');
+  // 横に長いコードの中なら、横にも動かす
+  for (let p = el; p && p !== vc; p = p.parentElement) {
+    if (p.scrollWidth <= p.clientWidth || getComputedStyle(p).overflowX === 'visible') continue;
+    const a = r.getBoundingClientRect(), b = p.getBoundingClientRect();
+    if (a.left < b.left || a.right > b.right) p.scrollLeft += a.left - b.left - b.width * 0.35;
+  }
+  const box = vc.getBoundingClientRect();
+  vc.scrollTop += r.getBoundingClientRect().top - box.top - box.height * 0.35;
+  if (!window.CSS || !CSS.highlights) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r.cloneRange());
+  }
 }
 
 function buildToc() {
