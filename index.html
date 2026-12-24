@@ -252,6 +252,26 @@ body {
 }
 .empty-state svg { width:48px; height:48px; stroke:var(--border-light); fill:none; stroke-width:1.2; }
 
+/* ═══ 選択して削除 ═══ */
+#select-bar { display:none; }
+#list-screen.selecting #select-bar { display:flex; }
+#list-screen.selecting #list-toolbar, #list-screen.selecting .fab, #list-screen.selecting .file-bookmark { display:none !important; }
+.select-all { display:flex; align-items:center; gap:10px; height:38px; padding:0 4px; font-size:13px; cursor:pointer; white-space:nowrap; }
+.select-count { flex:1; font-size:13px; color:var(--text-secondary); }
+.select-box { width:22px; height:22px; flex-shrink:0; accent-color:var(--accent); }
+.file-item .select-box { pointer-events:none; } /* 行のどこを押しても切り替わる */
+.file-item.selected { background:var(--accent-glow); }
+#delete-btn { color:var(--red); border-color:var(--red); }
+#delete-btn:disabled { opacity:.4; }
+#undo-bar {
+  display:none; position:absolute; bottom:calc(var(--safe-bottom) + 24px); left:16px; z-index:11;
+  align-items:center; gap:10px; padding:8px 8px 8px 16px; max-width:calc(100% - 104px);
+  background:var(--bg-elevated); border:1px solid var(--border-light); border-radius:var(--radius);
+  font-size:14px; box-shadow:0 4px 20px rgba(0,0,0,.25);
+}
+#undo-bar.show { display:flex; }
+.undo-close { width:36px; height:36px; border:none; background:none; color:var(--text-secondary); font-size:20px; cursor:pointer; flex-shrink:0; }
+
 /* FAB */
 .fab {
   position:fixed; bottom:calc(var(--safe-bottom) + 24px); right:20px;
@@ -388,7 +408,7 @@ body {
     </button>
   </div>
 
-  <div class="toolbar">
+  <div class="toolbar" id="list-toolbar">
     <div class="search-box">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <input type="text" id="search-input" placeholder="ファイル名で検索..." oninput="handleSearch()">
@@ -397,6 +417,13 @@ body {
       <span id="sort-label">名前</span>
       <svg id="sort-icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
     </button>
+    <button class="sort-btn" id="select-btn" onclick="startSelect()" title="削除するものを選ぶ">選択</button>
+  </div>
+  <div class="toolbar" id="select-bar">
+    <label class="select-all"><input type="checkbox" class="select-box" id="select-all" onchange="toggleSelectAll(this.checked)">すべて</label>
+    <span class="select-count" id="select-count"></span>
+    <button class="sort-btn" id="delete-btn" onclick="deleteSelected()">削除</button>
+    <button class="sort-btn" onclick="endSelect()">キャンセル</button>
   </div>
 
   <div class="tabs">
@@ -409,6 +436,12 @@ body {
   <div class="file-list" id="file-list"></div>
 
   <button class="fab" id="new-file-fab" onclick="showNewFileModal()" title="新規作成">+</button>
+
+  <div id="undo-bar">
+    <span id="undo-text"></span>
+    <button class="sort-btn" onclick="undoDelete()">元に戻す</button>
+    <button class="undo-close" onclick="hideUndoBar()" title="閉じる">×</button>
+  </div>
 </div>
 
 <!-- ═══ VIEWER SCREEN ═══ -->
@@ -531,6 +564,11 @@ const APP = {
   sortAsc: true,
   searchQuery: '',
   activeTab: 'files',
+  shown: [],           // 一覧に表示中の項目
+  selecting: false,    // 「選択」を押している間
+  selected: new Set(), // 選んだものの id
+  trashing: false,     // ゴミ箱に移している／戻している途中
+  lastTrash: [],       // 直前に削除したもの（元に戻すときに使う）
 };
 
 window.addEventListener('load', () => {
@@ -634,6 +672,7 @@ async function apiRequest(path, opts = {}) {
 }
 
 function showScreen(id) {
+  endSelect();
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById(id).classList.add('active');
 }
@@ -721,6 +760,7 @@ function renderNeedsConfig() {
 // ═══ FOLDER NAVIGATION ═══
 async function loadFolder(folderId) {
   const id = folderId || APP.currentFolder.id || 'root';
+  endSelect(); // フォルダを移ったら、選択はやめる
   const listEl = document.getElementById('file-list');
   listEl.innerHTML = '<div class="spinner"></div>';
 
@@ -742,6 +782,7 @@ async function loadFolder(folderId) {
     // The virtual top level is a list of shared folders; files cannot be created there.
     document.getElementById('new-file-fab').style.display =
       APP.currentFolder.id === 'top' ? 'none' : '';
+    updateSelectButton();
     document.getElementById('list-title').textContent =
       APP.currentFolder.name || 'Obsidian_Vault';
   } catch(e) {
@@ -810,6 +851,14 @@ function renderFileList() {
     return APP.sortAsc ? cmp : -cmp;
   });
 
+  APP.shown = files;
+  if (APP.selecting) {
+    // 絞り込みなどで見えなくなったものは、知らないうちに消さないよう選択から外す
+    const visible = new Set(files.map(f => f.id));
+    APP.selected.forEach(id => { if (!visible.has(id)) APP.selected.delete(id); });
+    updateSelectBar();
+  }
+
   if (files.length === 0) {
     listEl.innerHTML = `<div class="empty-state">
       <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -818,7 +867,7 @@ function renderFileList() {
     return;
   }
 
-  listEl.innerHTML = files.map(f => {
+  listEl.innerHTML = files.map((f, i) => {
     const isFolder = !!f.isFolder;
     const isMd = isMarkdownFile(f.name, f.mimeType);
     const iconClass = isFolder ? 'folder' : (isMd ? 'md' : 'other');
@@ -827,11 +876,13 @@ function renderFileList() {
       : '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
     const date = f.modifiedTime ? formatDate(f.modifiedTime) : '';
     const bm = APP.bookmarks[f.id] ? 'active' : '';
-    const onclick = isFolder
+    const checked = APP.selecting && APP.selected.has(f.id);
+    const onclick = APP.selecting ? `onclick="toggleSelect(${i})"` : isFolder
       ? `onclick="enterFolder('${jsString(f.id)}')"` 
       : (isMd ? `onclick="openFile('${jsString(f.id)}','${jsString(f.name)}')"` : '');
 
-    return `<div class="file-item" ${onclick}>
+    return `<div class="file-item ${checked ? 'selected' : ''}" ${onclick}>
+      ${APP.selecting ? `<input type="checkbox" class="select-box" tabindex="-1" ${checked ? 'checked' : ''}>` : ''}
       <div class="file-icon ${iconClass}">${iconSvg}</div>
       <div class="file-info">
         <div class="file-name">${esc(f.name)}</div>
@@ -842,6 +893,132 @@ function renderFileList() {
       </button>
     </div>`;
   }).join('');
+}
+
+// ═══ 選択して削除（Google ドライブのゴミ箱に移す）・元に戻す ═══
+function updateSelectButton() {
+  // ブックマークの一覧と、一番上の階層（共有フォルダの一覧）では選択できない
+  document.getElementById('select-btn').style.display =
+    APP.activeTab === 'files' && APP.currentFolder.id !== 'top' ? '' : 'none';
+}
+
+function startSelect() {
+  if (APP.trashing) return;
+  APP.selecting = true;
+  APP.selected.clear();
+  document.getElementById('list-screen').classList.add('selecting');
+  renderFileList();
+}
+
+function endSelect() {
+  if (!APP.selecting) return;
+  APP.selecting = false;
+  APP.selected.clear();
+  document.getElementById('list-screen').classList.remove('selecting');
+  renderFileList();
+}
+
+function toggleSelect(i) {
+  const id = APP.shown[i].id;
+  const on = !APP.selected.has(id);
+  if (on) APP.selected.add(id); else APP.selected.delete(id);
+  const row = document.getElementById('file-list').children[i];
+  row.classList.toggle('selected', on);
+  row.querySelector('.select-box').checked = on;
+  updateSelectBar();
+}
+
+function toggleSelectAll(on) {
+  APP.selected = new Set(on ? APP.shown.map(f => f.id) : []);
+  renderFileList();
+}
+
+function updateSelectBar() {
+  const n = APP.selected.size;
+  document.getElementById('select-count').textContent = n ? `${n}件を選択中` : '選んでください';
+  document.getElementById('delete-btn').disabled = n === 0;
+  const all = document.getElementById('select-all');
+  all.checked = n > 0 && n === APP.shown.length;
+  all.indeterminate = n > 0 && n < APP.shown.length;
+}
+
+function postIds(path, ids) {
+  return apiRequest(path, { method: 'POST', body: JSON.stringify({ ids }) });
+}
+
+async function deleteSelected() {
+  if (APP.trashing) return;
+  const items = APP.shown.filter(f => APP.selected.has(f.id));
+  if (items.length === 0) return;
+  const folderId = APP.currentFolder.id;
+  APP.trashing = true;
+  try {
+    const folders = items.filter(f => f.isFolder);
+    let note = '';
+    if (folders.length) {
+      showToast('フォルダの中を確認しています…', 30000);
+      const p = await postIds('/api/trash/preview', folders.map(f => f.id));
+      document.getElementById('toast').classList.remove('show');
+      const more = p.truncated ? '以上' : '';
+      if (p.files) note = `\n\nフォルダの中のファイル${p.files}件${more}も移ります。`;
+      if (p.hiddenFiles) note += `\nこのうち${p.hiddenFiles}件${more}は、一覧に出ない md 以外のファイルです。`;
+      if (!APP.selecting || APP.currentFolder.id !== folderId) return; // 確認中に別の画面へ移った
+    }
+    const files = items.length - folders.length;
+    const what = [files ? `ファイル${files}件` : '', folders.length ? `フォルダ${folders.length}件` : ''].filter(Boolean).join('・');
+    const names = items.slice(0, 5).map(f => '・' + f.name).join('\n') + (items.length > 5 ? `\n ほか${items.length - 5}件` : '');
+    if (!confirm(`${what}をゴミ箱に移しますか？\n\n${names}${note}`)) return;
+
+    showToast('ゴミ箱に移しています…', 60000);
+    const r = await postIds('/api/trash', items.map(f => f.id));
+    if (r.done.length) {
+      APP.lastTrash = r.done;
+      showUndoBar(`${r.done.length}件をゴミ箱に移しました`);
+    }
+    showFailures(r.failed, items, '移せませんでした');
+    endSelect();
+    loadFolder(APP.currentFolder.id);
+  } catch (e) {
+    showToast('削除エラー: ' + e.message, 6000);
+  } finally {
+    APP.trashing = false;
+  }
+}
+
+async function undoDelete() {
+  if (APP.trashing || APP.lastTrash.length === 0) return;
+  APP.trashing = true;
+  showToast('元に戻しています…', 60000);
+  try {
+    const before = APP.lastTrash;
+    const r = await postIds('/api/untrash', before.map(f => f.id));
+    const restored = new Set(r.done.map(f => f.id));
+    APP.lastTrash = before.filter(f => !restored.has(f.id)); // 戻せなかったものは、もう一度試せるように残す
+    if (APP.lastTrash.length === 0) hideUndoBar();
+    if (r.failed.length) showFailures(r.failed, before, '戻せませんでした');
+    else showToast(`${r.done.length}件を元に戻しました`);
+    loadFolder(APP.currentFolder.id);
+  } catch (e) {
+    showToast('復元エラー: ' + e.message, 6000);
+  } finally {
+    APP.trashing = false;
+  }
+}
+
+function showFailures(failed, items, label) {
+  if (failed.length === 0) { document.getElementById('toast').classList.remove('show'); return; }
+  const item = items.find(f => f.id === failed[0].id);
+  const more = failed.length > 1 ? `（ほか${failed.length - 1}件）` : '';
+  showToast(`${item ? item.name : 'ファイル'} を${label}${more}: ${failed[0].message}`, 8000);
+}
+
+function showUndoBar(text) {
+  document.getElementById('undo-text').textContent = text;
+  document.getElementById('undo-bar').classList.add('show');
+}
+
+function hideUndoBar() {
+  document.getElementById('undo-bar').classList.remove('show');
 }
 
 // ═══ BOOKMARKS ═══
@@ -927,7 +1104,9 @@ function handleSearch() {
 }
 
 function switchTab(tab) {
+  endSelect();
   APP.activeTab = tab;
+  updateSelectButton();
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
   renderFileList();
 }
